@@ -1,0 +1,659 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Narration Recorder</title>
+<link rel="icon" href="/icon.svg">
+<style>
+  :root {
+    --bg: #111317; --panel: #1a1d23; --line: #2a2e37; --text: #e9ebef; --muted: #8b92a0;
+    --accent: #5aa9ff; --rec: #ff4d4f; --ok: #3ccf7a; --warn: #f5b942;
+    --prompt-size: 34px;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font: 14px/1.4 system-ui, -apple-system, sans-serif; }
+  body { display: grid; grid-template-columns: 280px 1fr; height: 100vh; overflow: hidden; }
+  body.recording, body.paused { box-shadow: inset 0 0 0 6px var(--rec); }
+  body.paused { box-shadow: inset 0 0 0 6px var(--warn); }
+  button { font: inherit; color: var(--text); background: #252a33; border: 1px solid var(--line); border-radius: 8px; padding: 8px 14px; cursor: pointer; }
+  button:hover:not(:disabled) { border-color: var(--accent); }
+  button:disabled { opacity: .4; cursor: default; }
+  button.rec { background: var(--rec); border-color: var(--rec); color: #fff; font-weight: 600; }
+  button.ok { background: var(--ok); border-color: var(--ok); color: #04170c; font-weight: 600; }
+  kbd { font: 11px ui-monospace, monospace; padding: 1px 5px; border: 1px solid var(--line); border-radius: 4px; color: var(--muted); margin-left: 6px; }
+  button.rec kbd, button.ok kbd { color: inherit; border-color: currentColor; opacity: .7; }
+  select, input[type=range], input[type=number] { background: #252a33; color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 4px; max-width: 100%; }
+
+  #side { border-right: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; background: var(--panel); }
+  #side header { padding: 14px; border-bottom: 1px solid var(--line); }
+  #side h1 { font-size: 15px; margin: 0 0 6px; }
+  #progress { height: 6px; background: #2a2e37; border-radius: 3px; overflow: hidden; margin: 8px 0 4px; }
+  #progress > div { height: 100%; background: var(--ok); width: 0; }
+  #projectRow { display: flex; gap: 6px; margin: 8px 0 6px; }
+  #projectRow select { flex: 1; min-width: 0; }
+  #projectRow button { padding: 2px 10px; }
+  dialog { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 12px; padding: 20px; width: min(520px, 92vw); }
+  dialog::backdrop { background: rgba(0,0,0,.55); }
+  dialog h2 { margin: 0 0 12px; font-size: 17px; }
+  dialog label { display: grid; gap: 4px; margin: 0 0 12px; color: var(--muted); font-size: 13px; }
+  dialog input[type=text] { background: #252a33; color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 8px; font: inherit; }
+  dialog .row { display: flex; gap: 8px; justify-content: flex-end; }
+  dialog .err { color: var(--rec); font-size: 13px; min-height: 1.2em; }
+  #empty { display: none; max-width: 560px; margin: 12vh auto; text-align: center; color: var(--muted); font-size: 16px; }
+  #empty h2 { color: var(--text); }
+  #disk { color: var(--muted); font-size: 12px; word-break: break-all; }
+  #list { overflow-y: auto; flex: 1; padding: 6px 0; }
+  .chapter { padding: 10px 14px 4px; color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
+  .item { display: flex; gap: 8px; padding: 5px 14px; cursor: pointer; align-items: baseline; }
+  .item:hover { background: #20242b; }
+  .item.current { background: #23324a; }
+  .item .id { font: 12px ui-monospace, monospace; color: var(--muted); min-width: 40px; }
+  .item .snip { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 1; color: #c3c8d2; }
+  .item .mark { width: 14px; color: var(--ok); }
+  .item .mark.changed { color: var(--warn); }
+
+  #main { display: grid; grid-template-rows: auto auto 1fr auto; min-height: 0; }
+  #top { display: flex; gap: 16px; padding: 10px 16px; border-bottom: 1px solid var(--line); align-items: center; }
+  #cam { position: relative; width: 200px; aspect-ratio: 16/9; background: #000; border-radius: 8px; overflow: hidden; flex: none; }
+  #cam video { width: 100%; height: 100%; object-fit: cover; }
+  #cam video.mirror { transform: scaleX(-1); }
+  #status { display: grid; gap: 6px; flex: 1; min-width: 0; }
+  #state { font-size: 18px; font-weight: 600; display: flex; align-items: center; gap: 10px; }
+  #state .dot { width: 12px; height: 12px; border-radius: 50%; background: var(--muted); flex: none; }
+  #state.recording .dot { background: var(--rec); animation: blink 1s infinite; }
+  #state.paused .dot { background: var(--warn); }
+  #state.review .dot { background: var(--accent); }
+  @keyframes blink { 50% { opacity: .3; } }
+  #timer { font: 600 18px ui-monospace, monospace; margin-left: auto; }
+  #meter { height: 8px; background: #2a2e37; border-radius: 4px; overflow: hidden; }
+  #meter > div { height: 100%; width: 0; background: linear-gradient(90deg, var(--ok) 70%, var(--warn) 85%, var(--rec)); transition: width 60ms; }
+  #devices, #upload { color: var(--muted); font-size: 12px; }
+  #settings { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; font-size: 12px; color: var(--muted); }
+  #settings label { display: flex; gap: 4px; align-items: center; }
+  #settings input[type=number] { width: 56px; }
+  body.recording #settings, body.paused #settings, body.countdown #settings { display: none; }
+
+  #alarm { display: none; padding: 10px 16px; font-weight: 600; background: var(--rec); color: #fff; }
+  #alarm.warn { background: var(--warn); color: #1d1500; }
+  #alarm.info { background: #23324a; color: var(--text); }
+  #alarm button { margin-left: 10px; padding: 3px 10px; }
+
+  #stage { overflow-y: auto; padding: 0 clamp(16px, 5vw, 80px) 50vh; position: relative; }
+  #review { position: sticky; top: 0; z-index: 2; background: var(--bg); padding-top: 14px; display: none; }
+  #review video { width: 100%; max-height: 38vh; background: #000; border-radius: 8px; }
+  #reviewNote { color: var(--muted); font-size: 13px; padding: 4px 0 8px; }
+  #where { color: var(--muted); margin: 18px 0 6px; }
+  #visual { color: var(--muted); font-size: 13px; border-left: 3px solid var(--line); padding: 4px 10px; margin: 0 0 18px; max-height: 4.2em; overflow: hidden; cursor: pointer; }
+  #visual.open { max-height: none; }
+  #text { max-width: 30em; margin: 0 auto; font-size: var(--prompt-size); }
+  .para { line-height: 1.45; margin: 0 0 .8em; position: relative; transition: opacity .3s; }
+  .para .pid { position: absolute; left: -4.2em; top: .55em; font: 13px ui-monospace, monospace; color: var(--muted); }
+  body.recording .para:not(.now) { opacity: .45; }
+  .say { color: #7d8594; font-size: .62em; }
+  #takes { max-width: 760px; margin: 22px auto 0; font-size: 13px; color: var(--muted); }
+  #takes .take { display: flex; gap: 8px; align-items: center; padding: 3px 0; flex-wrap: wrap; }
+  #takes .take.chosen { color: var(--ok); }
+  #takes .take.rejected { opacity: .55; }
+  #takes .warn { color: var(--warn); }
+  #takes button { padding: 2px 8px; font-size: 12px; }
+  #next { color: var(--muted); border-top: 1px dashed var(--line); margin-top: 26px; padding-top: 14px; font-size: 15px; }
+
+  #controls { display: flex; gap: 10px; padding: 12px 16px; border-top: 1px solid var(--line); background: var(--panel); flex-wrap: wrap; align-items: center; }
+  #controls .spacer { flex: 1; }
+  #hint { color: var(--muted); font-size: 13px; }
+  #countdown { position: fixed; inset: 0; display: none; place-items: center; font-size: 160px; font-weight: 700; color: #fff; background: rgba(0,0,0,.35); pointer-events: none; }
+</style>
+</head>
+<body>
+<aside id="side">
+  <header>
+    <h1><img src="/icon.svg" alt="" width="20" height="20" style="vertical-align:-4px;margin-right:6px">Narration Recorder</h1>
+    <div id="projectRow"><select id="project" title="Project"></select><button id="newProject" tabindex="-1" title="New project">＋</button></div>
+    <div id="count">Loading…</div>
+    <div id="progress"><div></div></div>
+    <div id="disk"></div>
+  </header>
+  <div id="list"></div>
+</aside>
+
+<main id="main">
+  <section id="top">
+    <div id="cam"><video id="preview" class="mirror" autoplay muted playsinline></video></div>
+    <div id="status">
+      <div id="state"><span class="dot"></span><span id="stateText">Starting camera…</span><span id="timer">0:00</span></div>
+      <div id="meter"><div></div></div>
+      <div id="devices"></div>
+      <div id="upload"></div>
+      <div id="settings">
+        <label>Camera <select id="videoIn"></select></label>
+        <label>Mic <select id="audioIn"></select></label>
+        <label>Text <input id="size" type="range" min="20" max="64" value="34"></label>
+        <label title="Scroll the text at this speed while recording. [ and ] change it.">Auto-scroll <input id="scroll" type="checkbox" checked> <input id="wpm" type="number" min="60" max="260" step="5" value="150"> wpm</label>
+        <label><input id="mirror" type="checkbox" checked> Mirror</label>
+        <label><input id="countIn" type="checkbox" checked> 3-2-1</label>
+        <label><input id="advance" type="checkbox" checked> Next after keep</label>
+        <label title="Echo cancel / noise suppression / auto gain. Off sounds better with a decent mic."><input id="cleanup" type="checkbox"> Mic cleanup</label>
+      </div>
+    </div>
+  </section>
+  <div id="alarm"></div>
+
+  <section id="empty"><h2>No project yet</h2><p>Click <b>＋</b> at the top left and point it at a script. Markdown or plain text both work: every paragraph becomes a block you record.</p></section>
+  <section id="stage">
+    <div id="review"><video id="playback" controls playsinline></video><div id="reviewNote"></div></div>
+    <div id="where"></div>
+    <div id="visual" title="Click to expand"></div>
+    <div id="text"></div>
+    <div id="takes"></div>
+    <div id="next"></div>
+  </section>
+
+  <section id="controls">
+    <button id="prev" tabindex="-1">◀ Prev<kbd>←</kbd></button>
+    <button id="record" class="rec" tabindex="-1">● Record<kbd>Space</kbd></button>
+    <button id="pause" tabindex="-1" disabled>Pause<kbd>P</kbd></button>
+    <button id="mark" tabindex="-1" disabled>⚑ Mark fluff<kbd>M</kbd></button>
+    <button id="stop" tabindex="-1" disabled>■ Stop<kbd>Space</kbd></button>
+    <button id="ok" class="ok" tabindex="-1" disabled>✓ Keep<kbd>Enter</kbd></button>
+    <button id="retake" tabindex="-1" disabled>↺ Redo<kbd>R</kbd></button>
+    <button id="next-btn" tabindex="-1">Next ▶<kbd>→</kbd></button>
+    <span id="hint"></span>
+    <span class="spacer"></span>
+    <button id="export" tabindex="-1" title="Writes chosen-takes.txt, blocks.csv and missing.txt">Export</button>
+  </section>
+</main>
+<div id="countdown"></div>
+<dialog id="newDialog">
+  <form id="newForm" method="dialog">
+    <h2>New project</h2>
+    <label>Name <input type="text" name="name" required placeholder="My video"></label>
+    <label>Script path (the script stays where it is, edits show up live) <input type="text" name="scriptPath" placeholder="/Users/you/videos/script.md"></label>
+    <label>…or upload the script file (a copy is kept with the project) <input type="file" name="script" accept=".md,.txt,.markdown,text/*"></label>
+    <div class="err" id="newErr"></div>
+    <div class="row"><button type="button" id="newCancel">Cancel</button><button type="submit" class="ok">Create</button></div>
+  </form>
+</dialog>
+
+<script>
+const $ = id => document.getElementById(id)
+let blocks = [], takes = {}, current = 0, projects = [], slug = ''
+const P = path => `/api/p/${slug}${path}`
+let stream = null, recorder = null, mode = 'idle'
+// The take being recorded: chunks stay in memory too until the server confirms the finished file.
+let take = null // { id, session, chunks, sent, sending, failed, marks, textHash, mime }
+let review = null // { id, file } of the pending take on screen
+let startedAt = 0, pausedTotal = 0, pausedAt = 0, finalMs = 0, timerHandle = 0, countdownHandle = 0
+let freeBytes = Infinity, silentSince = 0
+
+const pick = () => ['video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm', 'video/mp4']
+  .find(t => window.MediaRecorder && MediaRecorder.isTypeSupported(t)) || ''
+const pref = (key, fallback) => { try { return localStorage.getItem('rec.' + key) ?? fallback } catch { return fallback } }
+const setPref = (key, value) => { try { localStorage.setItem('rec.' + key, value) } catch {} }
+const fmt = ms => { const s = Math.max(0, Math.floor(ms / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}` }
+const esc = s => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]))
+/** Script markdown to prompt text: bold/italic markers rendered, [pronunciation] hints shown small. */
+const prompt = text => esc(text).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').replace(/\*(.+?)\*/g, '<i>$1</i>').replace(/\[([^\]]+)\]/g, '<span class="say">[$1]</span>')
+const words = text => text.replace(/\[[^\]]*\]/g, '').split(/\s+/).filter(Boolean).length
+
+async function api(path, options = {}) {
+  const res = await fetch(path, options)
+  const body = await res.json().catch(() => ({}))
+  if (!res.ok) throw Object.assign(new Error(body.error || res.statusText), { status: res.status, body })
+  if (body.freeBytes) showDisk(body.freeBytes)
+  return body
+}
+
+function alarm(text, level = 'error', buttons = []) {
+  const el = $('alarm')
+  if (!text) { el.style.display = 'none'; return }
+  el.className = level === 'error' ? '' : level
+  el.textContent = text
+  for (const [label, fn] of buttons) { const b = document.createElement('button'); b.textContent = label; b.tabIndex = -1; b.onclick = fn; el.appendChild(b) }
+  el.style.display = 'block'
+}
+let hintTimer = 0
+function hint(text) { $('hint').textContent = text; clearTimeout(hintTimer); hintTimer = setTimeout(() => { $('hint').textContent = '' }, 3500) }
+
+function showDisk(bytes) {
+  freeBytes = bytes
+  $('disk').textContent = `${(bytes / 1e9).toFixed(1)} GB free`
+  $('disk').style.color = bytes < 3e9 ? 'var(--warn)' : ''
+}
+
+async function loadProjects() {
+  projects = (await api('/api/projects')).projects
+  const wanted = new URLSearchParams(location.search).get('project') || pref('project', '')
+  slug = projects.find(p => p.slug === wanted)?.slug || projects.at(-1)?.slug || ''
+  $('project').innerHTML = projects.map(p => `<option value="${p.slug}"${p.slug === slug ? ' selected' : ''}>${esc(p.name)}</option>`).join('')
+  $('empty').style.display = slug ? 'none' : 'block'
+  $('stage').style.display = slug ? '' : 'none'
+  if (!slug) { $('count').textContent = 'No project'; $('list').innerHTML = ''; $('record').disabled = true; return }
+  setPref('project', slug)
+  history.replaceState(null, '', `?project=${slug}`)
+  await load()
+}
+
+async function load() {
+  const state = await api(P('/state'))
+  blocks = state.blocks; takes = state.takes
+  showDisk(state.freeBytes)
+  $('disk').title = `Takes: ${state.takesDir}`
+  document.title = `${state.project.name} · Narration Recorder`
+  const saved = blocks.findIndex(b => b.id === pref('block.' + slug, ''))
+  if (saved >= 0) current = saved
+  else { const todo = blocks.findIndex(b => !takes[b.id]?.chosen); current = todo >= 0 ? todo : 0 }
+  renderList(); show()
+  if (state.orphans.length) {
+    const o = state.orphans[0]
+    alarm(`An unfinished recording for block ${o.id} (${(o.bytes / 1e6).toFixed(1)} MB) was left on disk, probably from a closed tab.`, 'warn', [
+      ['Save it as a take', async () => { try { await api(P(`/part/${o.id}/${o.session}/finish`), { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }); alarm(''); await refresh(); hint(`Saved the recovered take for ${o.id}`) } catch (e) { alarm('Could not save it: ' + e.message) } }],
+      ['Discard', async () => { if (confirm('Delete this unfinished recording for good?')) { await api(P(`/part/${o.id}/${o.session}`), { method: 'DELETE' }); alarm(''); load() } }],
+    ])
+  }
+}
+
+const chosenTake = b => takes[b.id]?.takes.find(t => t.file === takes[b.id].chosen)
+
+function renderList() {
+  const done = blocks.filter(b => chosenTake(b)).length
+  const left = blocks.filter(b => !chosenTake(b)).reduce((n, b) => n + b.paragraphs.reduce((m, p) => m + words(p.text), 0), 0)
+  $('count').textContent = `${done} of ${blocks.length} blocks kept · about ${Math.round(left / Number($('wpm').value || 150))} min left to read`
+  $('progress').firstElementChild.style.width = `${(100 * done) / Math.max(1, blocks.length)}%`
+  let html = '', chapter = null
+  blocks.forEach((b, i) => {
+    if (b.chapter !== chapter) { chapter = b.chapter; html += `<div class="chapter">${b.chapter}. ${esc(b.chapterTitle)}</div>` }
+    const t = chosenTake(b)
+    const changed = t && t.textHash && t.textHash !== b.hash
+    const mark = t ? `<span class="mark${changed ? ' changed' : ''}" title="${changed ? 'Script changed since this take' : 'Kept'}">${changed ? '!' : '✓'}</span>` : '<span class="mark"></span>'
+    html += `<div class="item${i === current ? ' current' : ''}" data-i="${i}">${mark}<span class="id">${b.id}</span><span class="snip">${esc((b.paragraphs[0]?.text || '').replace(/[*`]/g, ''))}</span></div>`
+  })
+  $('list').innerHTML = html
+  $('list').querySelector('.current')?.scrollIntoView({ block: 'nearest' })
+}
+
+function show() {
+  const b = blocks[current]
+  if (!b) return
+  setPref('block.' + slug, b.id)
+  $('where').textContent = `Chapter ${b.chapter}: ${b.chapterTitle} · block ${b.id} · ${current + 1}/${blocks.length}`
+  $('visual').textContent = b.visual ? `On screen: ${b.visual}` : ''
+  $('visual').classList.remove('open')
+  $('text').innerHTML = b.paragraphs.map(p => `<p class="para" data-p="${p.id}"><span class="pid">${p.id}</span>${prompt(p.text)}</p>`).join('')
+  const n = blocks[current + 1]
+  $('next').innerHTML = n ? `Next, ${n.id}: ${prompt((n.paragraphs[0]?.text || '').slice(0, 160))}…` : 'Last block.'
+  renderTakes()
+  $('stage').scrollTop = 0
+  document.querySelectorAll('.item').forEach(el => el.classList.toggle('current', Number(el.dataset.i) === current))
+  $('list').querySelector('.current')?.scrollIntoView({ block: 'nearest' })
+}
+
+function renderTakes() {
+  const b = blocks[current], entry = takes[b.id]
+  if (!entry || !entry.takes.length) { $('takes').innerHTML = ''; return }
+  $('takes').innerHTML = 'Takes for this block: ' + entry.takes.map(t => {
+    const chosen = entry.chosen === t.file
+    const marks = t.marks?.length ? ` · ${t.marks.map(m => `${m.kind === 'fluff' ? '⚑' : '⏸'} ${fmt(m.at)}`).join(' ')}` : ''
+    const changed = t.textHash && t.textHash !== b.hash ? ' <span class="warn">script changed since</span>' : ''
+    return `<div class="take${chosen ? ' chosen' : ''}${t.status === 'rejected' ? ' rejected' : ''}">
+      ${chosen ? '✓' : t.status === 'rejected' ? '✗' : '·'} ${t.file} · ${fmt(t.durationMs)} · ${(t.bytes / 1e6).toFixed(1)} MB${marks}${changed}
+      ${t.warning ? `<span class="warn">⚠ ${esc(t.warning)}</span>` : ''}
+      <button data-act="play" data-f="${t.file}" tabindex="-1">Play</button>
+      ${chosen ? '' : `<button data-act="choose" data-f="${t.file}" tabindex="-1">Use this</button>`}
+      <button data-act="delete" data-f="${t.file}" tabindex="-1">Delete</button>
+    </div>`
+  }).join('')
+}
+
+$('takes').addEventListener('click', async e => {
+  const btn = e.target.closest('button'); if (!btn || mode !== 'idle') return
+  const id = blocks[current].id, file = btn.dataset.f
+  try {
+    if (btn.dataset.act === 'play') { openReview(id, file, `Playing ${file}`) ; mode = 'idle' }
+    if (btn.dataset.act === 'choose') { await api(P(`/takes/${id}/${file}/choose`), { method: 'PUT' }); await refresh() }
+    if (btn.dataset.act === 'delete' && confirm(`Delete ${file} for good? This removes the file.`)) { await api(P(`/takes/${id}/${file}`), { method: 'DELETE' }); await refresh() }
+  } catch (err) { alarm(err.message) }
+})
+$('visual').onclick = () => $('visual').classList.toggle('open')
+
+async function refresh() { const s = await api(P('/state')); takes = s.takes; renderList(); renderTakes() }
+
+$('list').addEventListener('click', e => { const el = e.target.closest('.item'); if (el && mode === 'idle') { current = Number(el.dataset.i); closeReview(); show() } })
+
+// Camera and mic. Devices are remembered by label, so a reload never silently falls back to the laptop mic.
+async function startStream() {
+  const cleanup = $('cleanup').checked
+  const want = kind => {
+    const sel = $(kind === 'video' ? 'videoIn' : 'audioIn').value
+    return sel || preferredDevice[kind] || undefined
+  }
+  const next = await navigator.mediaDevices.getUserMedia({
+    video: { deviceId: want('video') ? { exact: want('video') } : undefined, width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 30 } },
+    audio: { deviceId: want('audio') ? { exact: want('audio') } : undefined, echoCancellation: cleanup, noiseSuppression: cleanup, autoGainControl: cleanup, channelCount: 1 },
+  })
+  stream?.getTracks().forEach(t => t.stop())
+  stream = next
+  $('preview').srcObject = stream
+  for (const track of stream.getTracks()) {
+    track.onended = () => inputLost(`${track.kind === 'audio' ? 'Mic' : 'Camera'} disconnected`)
+    track.onmute = () => { if (mode === 'recording') alarm(`${track.kind === 'audio' ? 'Mic' : 'Camera'} stopped sending. Check it, then stop and redo this take.`) }
+  }
+  meter(stream)
+  await listDevices()
+  const v = stream.getVideoTracks()[0], a = stream.getAudioTracks()[0]
+  const vs = v?.getSettings() || {}, as = a?.getSettings() || {}
+  setPref('videoLabel', v?.label || ''); setPref('audioLabel', a?.label || '')
+  $('devices').textContent = `🎙 ${a?.label || 'no mic'} · ${as.sampleRate || '?'} Hz · ${as.channelCount || '?'} ch · cleanup ${cleanup ? 'on' : 'off'}   🎥 ${v?.label || 'no camera'} · ${vs.width || '?'}×${vs.height || '?'}`
+  const wantedMic = pref('audioLabel', '')
+  if (mode === 'idle') setState('idle', 'Ready · Space to record')
+  return wantedMic
+}
+
+const preferredDevice = { video: '', audio: '' }
+async function resolvePreferred() {
+  const devices = await navigator.mediaDevices.enumerateDevices()
+  const find = (kind, label) => devices.find(d => d.kind === kind && label && d.label === label)?.deviceId || ''
+  preferredDevice.video = find('videoinput', pref('videoLabel', ''))
+  preferredDevice.audio = find('audioinput', pref('audioLabel', ''))
+  const wanted = pref('audioLabel', '')
+  if (wanted && !preferredDevice.audio && devices.some(d => d.label)) alarm(`Your usual mic "${wanted}" is not connected. Using the default mic instead.`, 'warn')
+}
+
+async function listDevices() {
+  const devices = await navigator.mediaDevices.enumerateDevices()
+  const used = { videoinput: stream?.getVideoTracks()[0]?.getSettings().deviceId, audioinput: stream?.getAudioTracks()[0]?.getSettings().deviceId }
+  for (const [sel, kind] of [['videoIn', 'videoinput'], ['audioIn', 'audioinput']]) {
+    $(sel).innerHTML = devices.filter(d => d.kind === kind).map(d => `<option value="${d.deviceId}"${d.deviceId === used[kind] ? ' selected' : ''}>${esc(d.label || kind)}</option>`).join('')
+  }
+}
+
+let audioCtx = null
+function meter(s) {
+  audioCtx?.close()
+  audioCtx = new AudioContext()
+  const analyser = audioCtx.createAnalyser(); analyser.fftSize = 1024
+  audioCtx.createMediaStreamSource(s).connect(analyser)
+  const data = new Float32Array(analyser.fftSize)
+  const bar = $('meter').firstElementChild
+  const ctx = audioCtx
+  const tick = () => {
+    if (ctx.state === 'closed') return
+    analyser.getFloatTimeDomainData(data)
+    let peak = 0; for (const x of data) peak = Math.max(peak, Math.abs(x))
+    bar.style.width = `${Math.min(100, Math.sqrt(peak) * 100)}%`
+    // Silence watchdog: warn if the mic gives nothing for 5 s while recording.
+    if (mode === 'recording') {
+      if (peak > 0.004) silentSince = performance.now()
+      else if (performance.now() - silentSince > 5000 && $('alarm').style.display !== 'block') alarm('No sound from the mic for 5 seconds. Is it muted or unplugged?', 'warn')
+    }
+    requestAnimationFrame(tick)
+  }
+  tick()
+}
+
+function inputLost(what) {
+  if (mode === 'recording' || mode === 'paused') {
+    alarm(`${what}. The take was stopped; what was recorded is being saved. Fix the input, then redo this block.`)
+    stop()
+  } else alarm(`${what}. Pick a camera/mic in the settings.`)
+  startStream().catch(() => {})
+}
+
+// Recording
+function setState(next, text) {
+  mode = next
+  document.body.className = next
+  $('state').className = next
+  $('stateText').textContent = text
+  $('record').disabled = next !== 'idle'
+  $('pause').disabled = !(next === 'recording' || next === 'paused')
+  $('pause').firstChild.textContent = next === 'paused' ? 'Resume' : 'Pause'
+  $('mark').disabled = next !== 'recording'
+  $('stop').disabled = !(next === 'recording' || next === 'paused' || next === 'countdown')
+  $('ok').disabled = next !== 'review'
+  $('retake').disabled = next !== 'review'
+  $('prev').disabled = $('next-btn').disabled = next !== 'idle'
+}
+
+const elapsed = () => mode === 'paused' ? pausedAt - startedAt - pausedTotal : performance.now() - startedAt - pausedTotal
+
+function record() {
+  if (mode !== 'idle') return
+  if (!slug || !blocks.length) { hint('Create or pick a project first'); return }
+  if (!stream || stream.getTracks().some(t => t.readyState === 'ended')) { alarm('Camera/mic not available. Pick one in the settings.'); startStream().catch(() => {}); return }
+  if (freeBytes < 1e9) { alarm(`Only ${(freeBytes / 1e9).toFixed(2)} GB of disk left. Free some space before recording.`); return }
+  closeReview(); alarm('')
+  $('stage').scrollTop = 0
+  if ($('countIn').checked) {
+    let n = 3; $('countdown').style.display = 'grid'; $('countdown').textContent = n
+    setState('countdown', 'Get ready…')
+    countdownHandle = setInterval(() => {
+      n -= 1
+      if (n > 0) { $('countdown').textContent = n; return }
+      clearInterval(countdownHandle); $('countdown').style.display = 'none'; begin()
+    }, 800)
+  } else begin()
+}
+
+function begin() {
+  const b = blocks[current]
+  const mime = pick()
+  try {
+    recorder = new MediaRecorder(stream, { mimeType: mime || undefined, videoBitsPerSecond: 5_000_000, audioBitsPerSecond: 160_000 })
+    recorder.start(1000)
+  } catch (err) {
+    setState('idle', 'Cannot record')
+    alarm('Recording could not start: ' + err.message)
+    startStream().catch(() => {})
+    return
+  }
+  take = { id: b.id, session: Math.random().toString(36).slice(2, 12) + Date.now().toString(36), chunks: [], sent: 0, sending: null, failed: '', marks: [], textHash: b.hash, mime: recorder.mimeType || mime || 'video/webm' }
+  recorder.ondataavailable = e => { if (e.data.size) { take.chunks.push(e.data); pump() } }
+  recorder.onerror = e => { alarm('Recorder error: ' + (e.error?.message || 'unknown') + '. What was recorded is being saved.'); if (mode === 'recording' || mode === 'paused') stop() }
+  recorder.onstop = () => finish()
+  startedAt = performance.now(); pausedTotal = 0; silentSince = performance.now(); finalMs = 0
+  setState('recording', 'Recording')
+  clearInterval(timerHandle); timerHandle = setInterval(() => { $('timer').textContent = fmt(elapsed()) }, 200)
+  requestAnimationFrame(autoScroll)
+}
+
+// Each one-second chunk is appended to a part file on the server as soon as it exists.
+async function pump() {
+  const t = take
+  if (!t || t.pumping) return
+  t.pumping = true
+  while (t.sent < t.chunks.length) {
+    const offset = t.chunks.slice(0, t.sent).reduce((n, c) => n + c.size, 0)
+    t.sending = fetch(P(`/part/${t.id}/${t.session}`), { method: 'POST', headers: { 'content-type': t.mime.split(';')[0], 'x-offset': String(offset) }, body: t.chunks[t.sent] })
+    try {
+      const res = await t.sending
+      if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || res.statusText)
+      t.sent += 1; t.failed = ''
+    } catch (err) {
+      t.failed = err.message
+      $('upload').textContent = `⚠ Not saving to disk (${err.message}). The take is kept in this tab; retrying…`
+      t.sending = null
+      await new Promise(r => setTimeout(r, 2000))
+      continue
+    }
+    t.sending = null
+  }
+  t.pumping = false
+  const mb = t.chunks.reduce((n, c) => n + c.size, 0) / 1e6
+  $('upload').textContent = `Saved to disk as you go · ${mb.toFixed(1)} MB`
+}
+
+function togglePause() {
+  if (mode === 'recording') { recorder.pause(); pausedAt = performance.now(); take.marks.push({ at: Math.round(elapsed()), kind: 'pause', para: currentPara() }); setState('paused', 'Paused · P to resume') }
+  else if (mode === 'paused') { recorder.resume(); pausedTotal += performance.now() - pausedAt; silentSince = performance.now(); setState('recording', 'Recording'); requestAnimationFrame(autoScroll) }
+}
+
+function markFluff() {
+  if (mode !== 'recording') return
+  take.marks.push({ at: Math.round(elapsed()), kind: 'fluff', para: currentPara() })
+  hint(`⚑ Fluff marked at ${fmt(elapsed())}${currentPara() ? ' in ' + currentPara() : ''}. Pick up from the start of that sentence.`)
+}
+
+function stop() {
+  if (mode === 'countdown') { clearInterval(countdownHandle); $('countdown').style.display = 'none'; setState('idle', 'Ready · Space to record'); return }
+  if (mode !== 'recording' && mode !== 'paused') return
+  finalMs = elapsed(); clearInterval(timerHandle); $('timer').textContent = fmt(finalMs)
+  setState('saving', 'Saving…')
+  if (recorder.state !== 'inactive') recorder.stop()
+  else finish()
+}
+
+/** After Stop: wait for every chunk to reach disk, then have the server clean up the file into a pending take. */
+async function finish() {
+  clearInterval(timerHandle)
+  if (!finalMs) finalMs = elapsed()
+  const t = take
+  if (!t) return
+  setState('saving', 'Saving…')
+  while (t.sent < t.chunks.length || t.pumping) { pump(); await new Promise(r => setTimeout(r, 100)) }
+  const bytes = t.chunks.reduce((n, c) => n + c.size, 0)
+  try {
+    const saved = await api(P(`/part/${t.id}/${t.session}/finish`), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ durationMs: Math.round(finalMs), marks: t.marks, textHash: t.textHash, bytes }) })
+    take = null
+    $('upload').textContent = ''
+    await refresh()
+    openReview(t.id, saved.file, saved.warning ? `⚠ ${saved.warning}` : `${saved.file} · ${fmt(saved.durationMs)} · saved. Enter keeps it, R records again (this take stays on disk, marked rejected).`)
+    setState('review', 'Review · Enter keep · R redo')
+  } catch (err) {
+    setState('saving', 'Save failed')
+    alarm(`Could not finish saving (${err.message}). The take is still in this tab.`, 'error', [
+      ['Try again', () => finish()],
+      ['Download it', () => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob(t.chunks, { type: t.mime })); a.download = `${t.id}-${t.session}.webm`; a.click() }],
+    ])
+  }
+}
+
+function openReview(id, file, note) {
+  review = { id, file }
+  $('review').style.display = 'block'
+  $('reviewNote').textContent = note
+  $('playback').src = P(`/takes/${id}/${file}`)
+  $('stage').scrollTop = 0
+  $('playback').play().catch(() => {})
+}
+
+function closeReview() { review = null; $('review').style.display = 'none'; $('playback').pause(); $('playback').removeAttribute('src'); $('playback').load() }
+
+async function keep() {
+  if (mode !== 'review' || !review) return
+  try {
+    await api(P(`/takes/${review.id}/${review.file}/keep`), { method: 'PUT' })
+    const id = review.id
+    closeReview(); await refresh(); alarm('')
+    setState('idle', `Kept ${id}`)
+    if ($('advance').checked && current < blocks.length - 1) { current += 1; show() }
+  } catch (err) { alarm('Could not mark it kept: ' + err.message + '. The take is safe on disk.') }
+}
+
+async function redo() {
+  if (mode !== 'review' || !review) return
+  try {
+    await api(P(`/takes/${review.id}/${review.file}/reject`), { method: 'PUT' })
+    closeReview(); await refresh()
+    setState('idle', 'Ready · Space to record again')
+    $('timer').textContent = '0:00'
+  } catch (err) { alarm('Could not mark it rejected: ' + err.message) }
+}
+
+function move(step) { if (mode !== 'idle') return; current = Math.min(blocks.length - 1, Math.max(0, current + step)); closeReview(); show() }
+
+// Teleprompter: scroll at reading speed while recording; the paragraph being read stays bright.
+let readMap = []
+function buildReadMap() {
+  readMap = [...document.querySelectorAll('.para')].map(el => ({ el, words: words(el.textContent.replace(/^\S+\s/, '')) }))
+}
+function currentPara() {
+  const now = document.querySelector('.para.now'); return now?.dataset.p || ''
+}
+function autoScroll() {
+  if (mode !== 'recording') return
+  if (!readMap.length || readMap[0].el.isConnected === false) buildReadMap()
+  const spoken = (elapsed() / 60000) * Number($('wpm').value || 150)
+  let total = 0, target = null, frac = 0
+  for (const r of readMap) { if (spoken < total + r.words) { target = r; frac = (spoken - total) / r.words; break } total += r.words }
+  target ??= readMap.at(-1)
+  readMap.forEach(r => r.el.classList.toggle('now', r === target))
+  if ($('scroll').checked && target) {
+    const stage = $('stage')
+    const y = target.el.offsetTop + frac * target.el.offsetHeight - stage.clientHeight * 0.3
+    stage.scrollTop += (Math.max(0, y) - stage.scrollTop) * 0.08
+  }
+  requestAnimationFrame(autoScroll)
+}
+
+for (const [id, fn] of [['record', record], ['pause', togglePause], ['mark', markFluff], ['stop', stop], ['ok', keep], ['retake', redo], ['prev', () => move(-1)], ['next-btn', () => move(1)]]) {
+  $(id).onclick = fn
+  $(id).onmousedown = e => e.preventDefault() // buttons never take focus, so Space/Enter can't press them twice
+}
+$('export').onclick = async () => {
+  try { const r = await api(P('/export'), { method: 'POST' }); alarm(`Exported ${r.recorded} kept blocks to ${r.dir} (chosen-takes.txt, blocks.csv${r.missing.length ? `; ${r.missing.length} blocks still missing, see missing.txt` : ''}).`, 'info') }
+  catch (err) { alarm('Export failed: ' + err.message) }
+}
+
+// Keys work wherever focus is; modifier combos (Cmd+R, Ctrl+P…) and held-down repeats are ignored.
+window.addEventListener('keydown', e => {
+  if (e.metaKey || e.ctrlKey || e.altKey) return
+  if ($('newDialog').open || (e.target.tagName === 'INPUT' && (e.target.type === 'text' || e.target.type === 'file'))) return
+  const key = e.key.length === 1 ? e.key.toLowerCase() : e.key
+  const handled = [' ', 'p', 'm', 'Enter', 'r', 'Escape', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', '[', ']'].includes(key)
+  if (!handled) return
+  if (e.target.tagName === 'INPUT' && e.target.type === 'number' && key !== ' ' && key !== 'Enter' && key !== 'Escape') return
+  e.preventDefault()
+  if (e.target !== document.body) e.target.blur?.()
+  if (e.repeat && !key.startsWith('Arrow')) return
+  if (key === ' ') {
+    if (mode === 'idle') record()
+    else if (mode === 'recording' || mode === 'paused' || mode === 'countdown') stop()
+    else if (mode === 'review') hint('Enter keeps this take, R records it again')
+    else hint('Saving, one moment…')
+  }
+  else if (key === 'p') mode === 'recording' || mode === 'paused' ? togglePause() : hint('P pauses while recording')
+  else if (key === 'm') mode === 'recording' ? markFluff() : hint('M marks a fluffed line while recording')
+  else if (key === 'Enter') mode === 'review' ? keep() : hint(mode === 'idle' ? 'Space to record' : 'Space to stop first')
+  else if (key === 'r') mode === 'review' ? redo() : hint('R redoes a take after you stop')
+  else if (key === 'Escape') { if (mode === 'countdown') stop(); else alarm('') }
+  else if (key === 'ArrowLeft') mode === 'idle' ? move(-1) : hint('Stop first to change blocks')
+  else if (key === 'ArrowRight') mode === 'idle' ? move(1) : hint('Stop first to change blocks')
+  else if (key === 'ArrowDown') $('stage').scrollBy({ top: 120, behavior: 'smooth' })
+  else if (key === 'ArrowUp') $('stage').scrollBy({ top: -120, behavior: 'smooth' })
+  else if (key === '[' || key === ']') { $('wpm').value = Math.max(60, Math.min(260, Number($('wpm').value) + (key === ']' ? 10 : -10))); setPref('wpm', $('wpm').value); hint(`Scroll speed ${$('wpm').value} wpm`) }
+}, true)
+
+window.addEventListener('beforeunload', e => { if (mode === 'recording' || mode === 'paused' || mode === 'saving') { e.preventDefault(); e.returnValue = '' } })
+
+// Settings: changing one never leaves focus on it.
+$('size').value = pref('size', '34'); document.documentElement.style.setProperty('--prompt-size', $('size').value + 'px')
+$('size').oninput = () => { document.documentElement.style.setProperty('--prompt-size', $('size').value + 'px'); setPref('size', $('size').value) }
+$('wpm').value = pref('wpm', '150')
+$('wpm').onchange = () => { setPref('wpm', $('wpm').value); renderList() }
+$('mirror').checked = pref('mirror', '1') === '1'; $('preview').classList.toggle('mirror', $('mirror').checked)
+$('mirror').onchange = () => { $('preview').classList.toggle('mirror', $('mirror').checked); setPref('mirror', $('mirror').checked ? '1' : '0') }
+for (const id of ['countIn', 'advance', 'cleanup', 'scroll']) { $(id).checked = pref(id, $(id).checked ? '1' : '0') === '1'; $(id).addEventListener('change', () => setPref(id, $(id).checked ? '1' : '0')) }
+const restart = () => startStream().catch(err => alarm('Could not switch input: ' + err.message))
+$('videoIn').onchange = $('audioIn').onchange = $('cleanup').onchange = () => { setPref('cleanup', $('cleanup').checked ? '1' : '0'); restart() }
+document.querySelectorAll('#settings input, #settings select').forEach(el => el.addEventListener('change', () => el.blur()))
+document.querySelectorAll('#settings input[type=range], #settings input[type=checkbox]').forEach(el => el.addEventListener('pointerup', () => setTimeout(() => el.blur(), 0)))
+navigator.mediaDevices?.addEventListener?.('devicechange', () => listDevices().catch(() => {}))
+
+loadProjects().catch(err => alarm('Could not load: ' + err.message))
+$('project').onchange = () => { if (mode !== 'idle') return; slug = $('project').value; setPref('project', slug); closeReview(); history.replaceState(null, '', `?project=${slug}`); load().catch(err => alarm(err.message)); $('project').blur() }
+$('newProject').onclick = () => { if (mode === 'idle') { $('newErr').textContent = ''; $('newDialog').showModal() } }
+$('newCancel').onclick = () => $('newDialog').close()
+$('newForm').onsubmit = async e => {
+  e.preventDefault()
+  try {
+    const created = await api('/api/projects', { method: 'POST', body: new FormData($('newForm')) })
+    $('newDialog').close(); $('newForm').reset()
+    history.replaceState(null, '', `?project=${created.slug}`)
+    await loadProjects()
+  } catch (err) { $('newErr').textContent = err.message }
+}
+resolvePreferred().catch(() => {}).then(() => startStream()).catch(err => { setState('idle', 'No camera/mic'); alarm('Camera/mic blocked: ' + err.message) })
+</script>
+</body>
+</html>
